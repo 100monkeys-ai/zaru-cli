@@ -505,7 +505,12 @@ fn the_survivor_gate_names_a_process_left_running_under_the_directory() {
         .map(|directory| directory.join("sleep"))
         .find(|candidate| candidate.is_file())
         .expect("`sleep` is on this machine's PATH");
-    let left_behind = debug.join("left-behind");
+    // The copy keeps the name `sleep`: on a machine whose `sleep` is a
+    // multicall binary that picks its program from the name it was started
+    // under (uutils coreutils, as Ubuntu 26.04 ships), a copy named anything
+    // else refuses to run ("coreutils: unknown program"). The gate matches the
+    // executable's path under the directory, not its name.
+    let left_behind = debug.join("sleep");
     fs::copy(&sleep, &left_behind).expect("a copy of sleep under the scratch target");
     let target = root.join("target");
 
