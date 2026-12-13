@@ -3,7 +3,7 @@
 
 //! Checks for the one place this workspace starts a child process.
 //!
-//! **Every child here is real.** `printf`, `false`, `true`, `env`, `pwd`,
+//! **Every child here is real.** `printf`, `cat`, `false`, `true`, `env`, `pwd`,
 //! `sleep`, `touch` and this crate's own test binary, resolved through `PATH`
 //! exactly as [ADR-0011] D1 says `cmd.run` resolves a program. Nothing is
 //! staged, because a staged process cannot tell a ceiling that kills from one
@@ -526,10 +526,21 @@ async fn stdout_and_stderr_are_captured_separately() {
 /// ceiling would kill a child that had done nothing wrong. One megabyte is
 /// sixteen buffers. It was two reader threads until 2026-09-05 and is two
 /// futures in a `select!` now; the property is the same and so is the mutant.
+///
+/// **The megabyte is staged as a file and the child is `cat`**, which only
+/// streams it. Until 2026-12-13 the child was `printf %01000000d 0`, which
+/// asks the host's `printf` to format a million-character field: GNU
+/// coreutils did, and the uutils `printf` that Ubuntu 26.04 ships (and
+/// `ubuntu-latest` became) aborts on it with signal 6, so the check went red
+/// on a runner change rather than on a regression. What a child does with a
+/// field width is not what this check is about; writing more than a pipe
+/// holds is.
 #[tokio::test]
 async fn a_capture_larger_than_a_pipe_buffer_completes() {
     const BYTES: usize = 1_000_000;
     let tree = ScratchTree::new();
+    std::fs::write(tree.project().join("megabyte"), vec![b'0'; BYTES])
+        .expect("staging: project/megabyte");
     let working = WorkingDirectory::at(tree.project()).expect("the project resolves");
     let spawn = Spawn::new(
         &working,
@@ -538,9 +549,9 @@ async fn a_capture_larger_than_a_pipe_buffer_completes() {
     );
 
     let outcome = spawn
-        .execute(&CommandLine::split(&format!("printf %0{BYTES}d 0")).expect("a command line"))
+        .execute(&CommandLine::split("cat megabyte").expect("a command line"))
         .await
-        .expect("`printf` ran");
+        .expect("`cat` ran");
 
     assert_eq!(
         outcome.ended,
