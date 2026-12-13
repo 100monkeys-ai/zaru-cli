@@ -7,7 +7,7 @@
 //!
 //! `rmcp` offers `StreamableHttpClient` for `reqwest::Client` behind its
 //! `transport-streamable-http-client-reqwest` feature, and that impl is not
-//! taken. The reason is a version, measured rather than assumed: `rmcp` 3.2.0
+//! taken. The reason is a version, measured rather than assumed: `rmcp` 3.9.0
 //! declares `reqwest = "0.13.2"` and this workspace's [ADR-0003] D2 row is
 //! `reqwest` 0.12.28, so taking the SDK's client puts **two `reqwest` in one
 //! tree** — printed by `cargo tree -e normal -d` — which is the duplication

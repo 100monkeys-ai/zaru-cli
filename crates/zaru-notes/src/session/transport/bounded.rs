@@ -45,7 +45,7 @@ use core::fmt;
 /// The ceiling this crate applies when `rmcp` does not name one.
 ///
 /// The same number `rmcp`'s own `DEFAULT_MAX_SSE_EVENT_SIZE` carries, read off
-/// `rmcp-3.2.0/src/transport/common/client_side_sse.rs` rather than chosen
+/// `rmcp-3.9.0/src/transport/common/client_side_sse.rs` rather than chosen
 /// here: that constant is `pub(crate)`, so the value is copied and its source
 /// named. A ceiling this crate invented would be a number nobody decided.
 pub const DEFAULT_MAX_SSE_EVENT_SIZE: usize = 16 * 1024 * 1024;

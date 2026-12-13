@@ -50,7 +50,7 @@ use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
     Implementation, JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
-    ServerInfo, Tool,
+    ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer, RunningService};
 use rmcp::transport::async_rw::TransportAdapterAsyncCombinedRW;
@@ -216,8 +216,8 @@ impl FakeNotes {
 }
 
 impl ServerHandler for FakeNotes {
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::new(ServerCapabilities::builder().enable_tools().build());
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
         info.server_info = Implementation::new("fixture-nuclear-notes", "0.0.0");
         info
     }

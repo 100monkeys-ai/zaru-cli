@@ -139,7 +139,7 @@ tree-sitter-java = "0.23.5"
 # credential exists here, so all 113 would arrive unexercised. A dependency
 # arrives in the arc that has a caller; that arc holds a token and can prove
 # it works.
-rmcp = { version = "3.2.0", default-features = false }
+rmcp = { version = "3.9.0", default-features = false }
 
 # `sse-stream` and `futures` are read as part of `rmcp`'s own row's role
 # rather than as two new roles, in the shape D2's `serde_json` line already
@@ -156,7 +156,7 @@ rmcp = { version = "3.2.0", default-features = false }
 # (`pub use sse_stream::Error as SseError`). `Sse` is not re-exported,
 # `futures` is not re-exported, and `bounded_sse_stream` and
 # `DEFAULT_MAX_SSE_EVENT_SIZE` are `pub(crate)`. Measured by reading
-# `rmcp-3.2.0/src/transport/streamable_http_client.rs` and
+# `rmcp-3.9.0/src/transport/streamable_http_client.rs` and
 # `.../common/client_side_sse.rs`, not inferred: implementing that trait
 # outside the SDK is not possible without naming both crates.
 #
