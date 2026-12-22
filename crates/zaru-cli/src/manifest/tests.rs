@@ -1022,6 +1022,49 @@ fn what_init_writes_carries_the_mode_it_was_created_at() {
     );
 }
 
+/// `init` never writes through a `zaru.toml.rewriting` that is a link.
+///
+/// ITEM-1580's smaller case. The sibling was opened with create-and-truncate
+/// as `crate::atomic::write`'s was, so a link planted at that name had its
+/// target truncated and given the template, outside the working directory.
+///
+/// The mutant: opening the sibling without `create_new`.
+#[test]
+fn init_never_writes_through_a_sibling_that_is_a_link() {
+    use crate::manifest::file::ManifestFile;
+    use crate::manifest::init::{self, InitRefused};
+
+    let tree = ScratchTree::new();
+    let working = WorkingDirectory::at(tree.project()).expect("the project directory exists");
+    let file = ManifestFile::in_directory(working, roomy());
+    let present = tree.base().join("elsewhere").join("secret");
+    let sibling = crate::atomic::temporary_path(file.path());
+    std::os::unix::fs::symlink(&present, &sibling).expect("staging: the planted link");
+
+    let refusal = init::write(&file).expect_err("a sibling that is a link is refused");
+    assert!(
+        matches!(refusal, InitRefused::NotWritten { .. }),
+        "expected the not-written refusal, got {refusal:?}"
+    );
+    println!("{refusal}");
+    assert_eq!(
+        std::fs::read_to_string(&present).expect("the file outside the tree is still there"),
+        tree.sentinel(),
+        "`zaru init` wrote its template through the link beside the manifest's name"
+    );
+    assert!(
+        !file.path().exists(),
+        "a manifest appeared through a refused write"
+    );
+    assert!(
+        std::fs::symlink_metadata(&sibling)
+            .expect("the planted link is still there")
+            .file_type()
+            .is_symlink(),
+        "the planted link is left for the person to see"
+    );
+}
+
 // ADR-0006 D5's pin, and ADR-0009 D1's key getting its first reader.
 //
 // The key has been declared into the product schema since this module was
