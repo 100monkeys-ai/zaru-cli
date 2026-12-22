@@ -275,6 +275,43 @@ impl fmt::Display for NoKindSelected {
 
 impl std::error::Error for NoKindSelected {}
 
+/// A kind `provider.<alias>.kind` names that this build carries no client for.
+///
+/// [ADR-0012] clause 7: `anthropic` exits 2 saying its client is not built
+/// yet, and `aegis` is not a model kind at all and exits 2 naming
+/// `zaru stack`. Both are the person's configuration to change, and neither is
+/// ever answered by a different kind: the person named who should receive the
+/// conversation, and a substitute receives prompts, file contents and tool
+/// output they did not agree to send there (zaru ITEM-1488).
+///
+/// [ADR-0012]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0012-provider-abstraction
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedKindUnreachable {
+    /// The alias whose `provider.<alias>.kind` named it.
+    pub alias: ModelAlias,
+    /// The kind it named.
+    pub kind: ProviderKind,
+}
+
+/// Refuse a named kind this build cannot reach, before [`select`] is asked.
+///
+/// `Ok` when nothing is named or the named kind has a client.
+///
+/// # Errors
+///
+/// [`NamedKindUnreachable`] when `configured` names a kind that is not in
+/// `with_a_client`.
+pub fn named_kind_has_a_client(
+    alias: ModelAlias,
+    configured: Option<ProviderKind>,
+    with_a_client: &[ProviderKind],
+) -> Result<(), NamedKindUnreachable> {
+    match configured {
+        Some(kind) if !with_a_client.contains(&kind) => Err(NamedKindUnreachable { alias, kind }),
+        _ => Ok(()),
+    }
+}
+
 /// Choose the kind that serves `alias`.
 ///
 /// `configured` is what `provider.<alias>.kind` resolved to, if any layer set
@@ -296,12 +333,22 @@ pub fn select(
     // Part 1: an explicit key decides it, and it decides it even for a kind
     // whose requirement does not hold -- because the user saying "use this
     // one" is exactly the case where the requirement was a guess standing in
-    // for an answer. A kind named here that this build has no client for is
-    // still refused below, since there would be nothing to build.
-    if let Some(kind) = configured
-        && with_a_client.contains(&kind)
-    {
-        return Ok(kind);
+    // for an answer.
+    //
+    // **A named kind this build has no client for is refused here and never
+    // falls through to part 2** (ADR-0012 clause 7, zaru ITEM-1488). Until
+    // 2026-12-22 it fell through, so naming `anthropic` on a machine holding a
+    // Gemini key sent the conversation to Gemini. The caller refuses it by
+    // name first, with [`named_kind_has_a_client`]; this arm is what keeps
+    // `select` itself from substituting a kind if a caller forgets.
+    if let Some(kind) = configured {
+        if with_a_client.contains(&kind) {
+            return Ok(kind);
+        }
+        return Err(NoKindSelected {
+            alias,
+            with_a_client: with_a_client.to_vec(),
+        });
     }
 
     // Part 2: the first kind whose requirement holds, in declaration order.
