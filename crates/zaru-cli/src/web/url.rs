@@ -47,7 +47,7 @@
 //! [ADR-0011]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0011-local-tool-surface
 
 use core::fmt;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// The two schemes `web.fetch` retrieves.
 ///
@@ -82,6 +82,14 @@ pub enum UrlRefused {
     },
     /// The URL parsed, carries a retrievable scheme, and names no host.
     NoHost,
+    /// The URL carries a user name or password (zaru ITEM-1487).
+    ///
+    /// `reqwest` turns URL userinfo into an `Authorization` header, so a URL
+    /// that carries one is a credential attached to the request, which
+    /// [ADR-0011] clause 7 says `web.fetch` never carries.
+    ///
+    /// [ADR-0011]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0011-local-tool-surface
+    CarriesUserinfo,
 }
 
 impl fmt::Display for UrlRefused {
@@ -103,6 +111,10 @@ impl fmt::Display for UrlRefused {
             Self::NoHost => f.write_str(
                 "the url given to web.fetch names no host, so there is nothing to retrieve it \
                  from",
+            ),
+            Self::CarriesUserinfo => f.write_str(
+                "the url given to web.fetch carries a user name or password, which would be sent \
+                 as an Authorization header, and web.fetch attaches no credential to a request",
             ),
         }
     }
@@ -139,6 +151,9 @@ impl RequestedUrl {
         }
         if inner.host_str().is_none() {
             return Err(UrlRefused::NoHost);
+        }
+        if carries_userinfo(&inner) {
+            return Err(UrlRefused::CarriesUserinfo);
         }
         Ok(Self { inner })
     }
@@ -361,7 +376,28 @@ impl Destinations {
     #[must_use]
     pub fn refuses(self, url: &reqwest::Url) -> Option<RefusedDestination> {
         let host = url.host_str()?;
-        match classify(host) {
+        self.refusal(host, classify(host))
+    }
+
+    /// Why an address `host` resolved to is not reached, if it is not.
+    ///
+    /// The name rule above sees only how a URL spells its host. A name that
+    /// resolves to `127.0.0.1` or `169.254.169.254` passes it, so the
+    /// resolver `web.fetch` connects through asks this of every address it
+    /// answers, on every hop, and the connect goes only to addresses that
+    /// passed (zaru ITEM-1487). The refusal names the host as it was asked.
+    #[must_use]
+    pub fn refuses_address(self, host: &str, address: IpAddr) -> Option<RefusedDestination> {
+        let class = match address {
+            IpAddr::V4(address) => classify_v4(address),
+            IpAddr::V6(address) => classify_v6(address),
+        };
+        self.refusal(host, class)
+    }
+
+    /// The one match over [`HostClass`], for a spelling and for an address.
+    fn refusal(self, host: &str, class: Option<HostClass>) -> Option<RefusedDestination> {
+        match class {
             // No reach admits link-local, so the check's own client cannot
             // reach a metadata endpoint either. A rule the checks are exempt
             // from is a rule nothing measures.
@@ -404,21 +440,7 @@ fn classify(host: &str) -> Option<HostClass> {
         return classify_v4(address);
     }
     if let Ok(address) = bare.parse::<Ipv6Addr>() {
-        // `::ffff:127.0.0.1` is loopback wearing an IPv6 spelling, and the
-        // connect goes to the same place. Mapping first is what stops the
-        // spelling being the bypass.
-        if let Some(mapped) = address.to_ipv4_mapped() {
-            return classify_v4(mapped);
-        }
-        if address.is_loopback() || address.is_unspecified() {
-            return Some(HostClass::ThisMachine);
-        }
-        // `fe80::/10`. `Ipv6Addr::is_unicast_link_local` is unstable, so the
-        // prefix is tested here rather than waiting for it.
-        if address.segments()[0] & 0xffc0 == 0xfe80 {
-            return Some(HostClass::LinkLocal);
-        }
-        return None;
+        return classify_v6(address);
     }
 
     // A name. RFC 6761 reserves `localhost` and everything under it to mean
@@ -428,6 +450,32 @@ fn classify(host: &str) -> Option<HostClass> {
         return Some(HostClass::ThisMachine);
     }
     None
+}
+
+/// Classify an IPv6 address, for the literal spelling and a resolved one.
+fn classify_v6(address: Ipv6Addr) -> Option<HostClass> {
+    // `::ffff:127.0.0.1` is loopback wearing an IPv6 spelling, and the
+    // connect goes to the same place. Mapping first is what stops the
+    // spelling being the bypass.
+    if let Some(mapped) = address.to_ipv4_mapped() {
+        return classify_v4(mapped);
+    }
+    if address.is_loopback() || address.is_unspecified() {
+        return Some(HostClass::ThisMachine);
+    }
+    // `fe80::/10`. `Ipv6Addr::is_unicast_link_local` is unstable, so the
+    // prefix is tested here rather than waiting for it.
+    if address.segments()[0] & 0xffc0 == 0xfe80 {
+        return Some(HostClass::LinkLocal);
+    }
+    None
+}
+
+/// Whether a URL carries a user name or a password.
+///
+/// `pub(crate)` because the redirect rule asks it of every hop as well.
+pub(crate) fn carries_userinfo(url: &reqwest::Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 
 /// Classify an IPv4 address, for both the literal and the mapped spelling.
