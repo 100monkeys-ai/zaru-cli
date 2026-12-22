@@ -50,10 +50,14 @@
 use crate::tools::output::Captured;
 use crate::tools::port::Retrieved;
 use crate::web::bounds::FetchBounds;
-use crate::web::url::{Destinations, RETRIEVABLE_SCHEMES, RefusedDestination, RequestedUrl};
+use crate::web::url::{
+    Destinations, RETRIEVABLE_SCHEMES, RefusedDestination, RequestedUrl, carries_userinfo,
+};
 use core::fmt;
 use core::time::Duration;
 use reqwest::redirect;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs as _};
+use std::sync::Arc;
 
 /// The HTTP client could not be built at all.
 ///
@@ -116,11 +120,95 @@ pub(crate) fn build(
     timeout: Duration,
     redirects: redirect::Policy,
 ) -> Result<reqwest::Client, ClientUnavailable> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(redirects)
+    builder(timeout, redirects)
         .build()
         .map_err(|error| ClientUnavailable::new(error.to_string()))
+}
+
+/// The builder [`build`] finishes, which `web.fetch`'s client finishes with
+/// its own resolver and no proxy (zaru ITEM-1487).
+fn builder(timeout: Duration, redirects: redirect::Policy) -> reqwest::ClientBuilder {
+    reqwest::Client::builder().timeout(timeout).redirect(redirects)
+}
+
+/// How a name becomes addresses, for [`CheckedResolver`].
+///
+/// A seam rather than a call, so that a check can resolve a name to
+/// `127.0.0.1` without a DNS server that answers so.
+pub(crate) trait Lookup: Send + Sync + 'static {
+    /// Every address `host` resolves to.
+    ///
+    /// # Errors
+    ///
+    /// When the name does not resolve.
+    fn lookup(&self, host: &str) -> std::io::Result<Vec<IpAddr>>;
+}
+
+/// The operating system's resolver, as `reqwest`'s own default uses it.
+struct SystemLookup;
+
+impl Lookup for SystemLookup {
+    fn lookup(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
+        Ok((host, 0)
+            .to_socket_addrs()?
+            .map(|address| address.ip())
+            .collect())
+    }
+}
+
+/// The resolver `web.fetch` connects through (zaru ITEM-1487).
+///
+/// [`Destinations::refuses`] sees how a URL spells its host, and a name that
+/// resolves to this machine or to `169.254.169.254` spells nothing it
+/// refuses. So every address a name resolves to is asked
+/// [`Destinations::refuses_address`] here, at every hop, because every
+/// connect the client makes resolves through it; one refused address refuses
+/// the name, and the connect goes only to the addresses that were checked.
+struct CheckedResolver {
+    destinations: Destinations,
+    lookup: Arc<dyn Lookup>,
+}
+
+impl reqwest::dns::Resolve for CheckedResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let destinations = self.destinations;
+        let lookup = Arc::clone(&self.lookup);
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let asked = host.clone();
+            let addresses = tokio::task::spawn_blocking(move || lookup.lookup(&asked))
+                .await
+                .map_err(BoxError::from)?
+                .map_err(BoxError::from)?;
+            if let Some(refused) = addresses
+                .iter()
+                .find_map(|address| destinations.refuses_address(&host, *address))
+            {
+                return Err(BoxError::from(refused));
+            }
+            let addresses: reqwest::dns::Addrs = Box::new(
+                addresses
+                    .into_iter()
+                    .map(|address| SocketAddr::new(address, 0)),
+            );
+            Ok::<_, BoxError>(addresses)
+        })
+    }
+}
+
+/// What `reqwest`'s resolver seam answers as an error.
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The destination refusal a failed send carries, if a resolution refused.
+fn refused_by_resolution(error: &reqwest::Error) -> Option<RefusedDestination> {
+    let mut cause = std::error::Error::source(error);
+    while let Some(current) = cause {
+        if let Some(refused) = current.downcast_ref::<RefusedDestination>() {
+            return Some(refused.clone());
+        }
+        cause = current.source();
+    }
+    None
 }
 
 /// Why one redirect hop was not followed.
@@ -143,6 +231,9 @@ enum HopRefused {
     },
     /// The next hop is a destination this surface does not reach.
     Destination(RefusedDestination),
+    /// The next hop carries a user name or password, which `reqwest` would
+    /// send as an `Authorization` header (zaru ITEM-1487).
+    Userinfo,
 }
 
 impl fmt::Display for HopRefused {
@@ -162,6 +253,11 @@ impl fmt::Display for HopRefused {
                 RETRIEVABLE_SCHEMES.join(" and ")
             ),
             Self::Destination(refused) => write!(f, "the redirect was not followed: {refused}"),
+            Self::Userinfo => f.write_str(
+                "the redirect was not followed, because it carries a user name or password, \
+                 which would be sent as an Authorization header, and web.fetch attaches no \
+                 credential to a request",
+            ),
         }
     }
 }
@@ -189,6 +285,9 @@ fn refuse_hop(
     }
     if let Some(refused) = destinations.refuses(next) {
         return Some(HopRefused::Destination(refused));
+    }
+    if carries_userinfo(next) {
+        return Some(HopRefused::Userinfo);
     }
     if next.host_str() != current.host_str() {
         return Some(HopRefused::AnotherHost {
@@ -251,6 +350,15 @@ impl WebClient {
         bounds: FetchBounds,
         destinations: Destinations,
     ) -> Result<Self, ClientUnavailable> {
+        Self::resolving_with(bounds, destinations, Arc::new(SystemLookup))
+    }
+
+    /// A client whose names resolve through `lookup`, every address checked.
+    pub(crate) fn resolving_with(
+        bounds: FetchBounds,
+        destinations: Destinations,
+        lookup: Arc<dyn Lookup>,
+    ) -> Result<Self, ClientUnavailable> {
         let limit = bounds.redirects.get();
         let policy = redirect::Policy::custom(move |attempt| {
             let Some(current) = attempt.previous().last() else {
@@ -269,8 +377,19 @@ impl WebClient {
             }
             attempt.follow()
         });
+        // No proxy: a proxy resolves the name itself, so a proxied request
+        // would never reach the resolver that checks it, and `reqwest` takes
+        // one from `HTTP_PROXY` / `HTTPS_PROXY` unless told not to.
+        let http = builder(bounds.timeout.get(), policy)
+            .no_proxy()
+            .dns_resolver(Arc::new(CheckedResolver {
+                destinations,
+                lookup,
+            }))
+            .build()
+            .map_err(|error| ClientUnavailable::new(error.to_string()))?;
         Ok(Self {
-            http: build(bounds.timeout.get(), policy)?,
+            http,
             bounds,
             destinations,
         })
@@ -321,7 +440,12 @@ impl WebClient {
 
         let mut response = match self.http.get(url.inner().clone()).send().await {
             Ok(response) => response,
-            Err(error) => return Ok(refusal(transport(url, &error))),
+            Err(error) => {
+                return Ok(refusal(match refused_by_resolution(&error) {
+                    Some(refused) => refused.to_string(),
+                    None => transport(url, &error),
+                }));
+            }
         };
 
         let status = response.status();
