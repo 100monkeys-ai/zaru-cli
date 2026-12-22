@@ -147,6 +147,22 @@ pub struct Ran {
 }
 
 impl Ran {
+    /// Every line made harmless for a terminal, an answer's line breaks kept.
+    ///
+    /// What `zaru "<task>"` prints reaches a terminal with nothing between, so
+    /// no line of it may carry a sequence the terminal acts on: a model's
+    /// answer is text a model wrote, after reading whatever its tools read
+    /// (zaru ITEM-1691). The call lines are harmless already and come through
+    /// unchanged. The transcript keeps the answer as the model gave it, since
+    /// it is the record rather than a screen.
+    #[must_use]
+    pub fn made_harmless(mut self) -> Self {
+        for line in &mut self.lines {
+            *line = crate::tools::result_view::harmless_text(line);
+        }
+        self
+    }
+
     /// Put a turn's retry lines where `zaru "<task>"` prints them: before the
     /// answer, or after everything else when there is none.
     ///
@@ -2141,8 +2157,11 @@ pub fn task(
             number = signals.first() => Err(number),
         }
     });
+    // Printed to a terminal with nothing between, so nothing a model wrote may
+    // carry a sequence the terminal acts on (zaru ITEM-1691). The transcript
+    // was written inside the turn, as the model said it.
     let ran = match raced {
-        Ok(ran) => ran,
+        Ok(ran) => ran.made_harmless(),
         Err(number) => Ran {
             lines: Vec::new(),
             answer_at: None,
