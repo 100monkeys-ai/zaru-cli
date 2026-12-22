@@ -1106,3 +1106,95 @@ fn an_allowlist_host_entry_matches_that_host_and_no_other() {
     let other = RequestedUrl::parse("https://docs.rs/tokio").expect("parses");
     assert!(!exact.approves(&crate::tools::Invocation::fetching(&other)));
 }
+
+// ------------------------------------------- what a name resolves to (ITEM-1487)
+
+/// Names resolved as a check stages them, so a name can resolve to this
+/// machine or to the metadata address without a DNS server that answers so.
+struct StagedNames(Vec<(&'static str, std::net::IpAddr)>);
+
+impl crate::web::client::Lookup for StagedNames {
+    fn lookup(&self, host: &str) -> std::io::Result<Vec<std::net::IpAddr>> {
+        let addresses: Vec<std::net::IpAddr> = self
+            .0
+            .iter()
+            .filter(|(name, _)| *name == host)
+            .map(|(_, address)| *address)
+            .collect();
+        if addresses.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("staging: {host} is not a staged name"),
+            ));
+        }
+        Ok(addresses)
+    }
+}
+
+/// **Security corpus.** zaru ITEM-1487. The mutant: refuse only how a URL
+/// spells its host, so a name that resolves to `127.0.0.1` or to
+/// `169.254.169.254` is dialled at the default reach.
+///
+/// The loopback service answers a page, so a client that reached it would
+/// capture it; the refusal must name the host as asked and say which class it
+/// fell in, and the service must never see a request.
+#[tokio::test]
+async fn a_name_that_resolves_to_this_machine_or_link_local_is_refused_and_never_dialled() {
+    let listener = Listener::serving(vec![ok("the loopback service's own page")]);
+    let port = listener.address.port();
+    let names = StagedNames(vec![
+        ("loopback.example.test", std::net::IpAddr::from([127, 0, 0, 1])),
+        ("metadata.example.test", std::net::IpAddr::from([169, 254, 169, 254])),
+        ("mixed.example.test", std::net::IpAddr::from([93, 184, 216, 34])),
+        ("mixed.example.test", std::net::IpAddr::from([127, 0, 0, 1])),
+    ]);
+    let public = WebClient::resolving_with(
+        bounds(1 << 20, Duration::from_secs(2), 3),
+        Destinations::public(),
+        Arc::new(names),
+    )
+    .expect("staging: a client builds");
+
+    for (host, class) in [
+        ("loopback.example.test", "which is this machine"),
+        ("metadata.example.test", "which is link-local"),
+        ("mixed.example.test", "which is this machine"),
+    ] {
+        let captured = fetch(&public, &format!("http://{host}:{port}/")).await;
+        assert_eq!(captured.exit_code, 1, "{host}: {captured:?}");
+        assert!(
+            captured.stderr.contains(host) && captured.stderr.contains(class),
+            "{host} must be refused by name, {class}: {}",
+            captured.stderr
+        );
+        assert!(
+            !captured.stdout.contains("the loopback service's own page"),
+            "{host}: the loopback service's page was captured"
+        );
+    }
+    assert!(
+        listener.requests().is_empty(),
+        "a name resolving to this machine reached the loopback service: {:?}",
+        listener.requests()
+    );
+}
+
+/// zaru ITEM-1487, ADR-0011 clause 7: a URL's user name or password would be
+/// sent as an `Authorization` header, so a URL carrying one is refused.
+#[test]
+fn a_url_carrying_a_user_name_or_password_is_refused() {
+    for carrying in [
+        "http://user:secret@example.invalid/",
+        "https://token@example.invalid/",
+        "http://:secret@example.invalid/",
+    ] {
+        match RequestedUrl::parse(carrying) {
+            Ok(_) => panic!("{carrying} was accepted"),
+            Err(refused) => assert!(
+                refused.to_string().contains("user name or password"),
+                "{carrying}: {refused}"
+            ),
+        }
+    }
+    assert!(RequestedUrl::parse("https://example.invalid/@not-userinfo").is_ok());
+}
