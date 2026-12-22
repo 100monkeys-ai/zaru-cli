@@ -63,6 +63,7 @@
 //! [ADR-0011]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0011-local-tool-surface
 
 use crate::tools::port::{Answer, Confirm, ConfirmFailure, Question};
+use crate::tools::result_view::harmless;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Stdin, Stdout, Write};
 use std::sync::{Arc, Mutex};
 
@@ -224,14 +225,24 @@ impl Answers {
 /// prominence actually lives.
 ///
 /// It was one line until 2026-09-14, when D3's question gained what it is
-/// about. The detail is empty for `web.fetch` and the three reading tools, so
-/// for those this is byte-for-byte the line it always wrote.
+/// about. The detail is empty for `web.fetch` and the three reading tools.
+///
+/// # Nothing in it is a sequence the terminal acts on, since 2026-12-22
+///
+/// The statement and the detail carry what a model chose: a command line, a
+/// path, a URL, a file's contents. Written raw to a terminal, an escape
+/// sequence among them could erase or rewrite the line the person is
+/// answering, set the window title, write the clipboard or show a link whose
+/// text is not its target (zaru ITEM-1691). So the statement and each row
+/// pass through [`harmless`], the function the plain surface's call lines
+/// already pass through: a control character is shown as its escape, and the
+/// words are otherwise unchanged.
 #[must_use]
 pub fn line(question: &Question) -> String {
-    let mut written = question.statement.clone();
+    let mut written = harmless(&question.statement);
     for row in &question.detail {
         written.push('\n');
-        written.push_str(row);
+        written.push_str(&harmless(row));
     }
     written.push_str(question.answers.line());
     written

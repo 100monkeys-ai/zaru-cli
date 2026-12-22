@@ -152,6 +152,20 @@ pub fn harmless(text: &str) -> String {
     out
 }
 
+/// `text` made [`harmless`] one line at a time, its line breaks kept.
+///
+/// For prose a person reads as several lines, such as a model's answer, which
+/// [`harmless`] alone would flatten into one row by writing each break out.
+/// A carriage return before a line break is dropped, as a line that ended in
+/// CRLF is read everywhere else in this module; any other is written out.
+#[must_use]
+pub fn harmless_text(text: &str) -> String {
+    text.split('\n')
+        .map(|line| harmless(line.strip_suffix('\r').unwrap_or(line)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The characters that change the direction text is drawn in.
 const fn is_direction_control(character: char) -> bool {
     matches!(
