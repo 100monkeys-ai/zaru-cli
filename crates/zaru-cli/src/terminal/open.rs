@@ -454,6 +454,17 @@ pub fn shell_for(
         .map_err(|failure| Box::new(Exit::Failed(classify.session(&failure))))?;
     let store = SessionStore::reading(root);
     let directory = store.sessions_directory().join(id.as_str());
+    // ADR-0001 D2: the row paints the tier the session recorded, and a run
+    // resolving another is refused, never painted (zaru ITEM-1485). `resolve`
+    // has already refused it on every path that reaches here; this keeps the
+    // shell from painting a tier the session does not hold if a caller skips
+    // that door. A session with no readable `meta.toml` is left to `resolve`
+    // and to the resume reader below.
+    if let Ok(Some(meta)) = MetaFile::at(directory.join("meta.toml")).read_if_present()
+        && meta.tier() != tier.tier()
+    {
+        return Err(Box::new(Exit::Failed(Classify::tier_changed(meta.tier(), tier))));
+    }
     // ADR-0005 D8's file, taken before `store` is shadowed by the credential
     // store below. It sits beside `history.jsonl` under `~/.zaru/` rather than
     // inside a session directory, which is the whole of what makes it survive
@@ -681,15 +692,75 @@ pub fn resolve(
         // between two of them. A resolution that can fail must fail where the
         // pane is, which is the argument `run`'s `Action::Run` arm already
         // makes for the lookup it does.
+        //
+        // **And it is opened only at the tier it recorded** (ADR-0001 D2, zaru
+        // ITEM-1485), checked here for the same reason: a refusal raised in
+        // `shell_for` after a switch would end the whole process rather than
+        // land on the pane.
         Opening::Existing(id) => {
-            SessionStore::reading(root)
+            let session = SessionStore::reading(root)
                 .existing(id)
                 .map_err(|failure| Box::new(Exit::Failed(classify.session(&failure))))?;
+            at_its_recorded_tier(&session, home, variables, overrides, &classify)?;
             Ok(id.clone())
         }
-        Opening::MostRecentHere => most_recent_in_store(root, version, report_at),
+        Opening::MostRecentHere => {
+            let id = most_recent_in_store(root.clone(), version, report_at)?;
+            let session = SessionStore::reading(root)
+                .existing(&id)
+                .map_err(|failure| Box::new(Exit::Failed(classify.session(&failure))))?;
+            at_its_recorded_tier(&session, home, variables, overrides, &classify)?;
+            Ok(id)
+        }
         Opening::New => mint(home, variables, version, report_at, overrides),
     }
+}
+
+/// Refuse to open an existing session at a tier other than the one its
+/// `meta.toml` recorded.
+///
+/// [ADR-0001] D2: "immutable for the life of a session. Changing it starts a
+/// new session." Until 2026-12-22 nothing read the recorded tier back: every
+/// opening re-resolved `runtime.tier` from configuration, so a session started
+/// at `contained` and resumed with `--runtime bare` ran at `bare` (zaru
+/// ITEM-1485). The recorded tier is now the session's, and a resolution that
+/// differs is [`Classify::tier_changed`], exit 2.
+///
+/// **A session with no `meta.toml` opens at what this run resolves.** It
+/// recorded no tier, so there is nothing to keep; ADR-0010's reader calls the
+/// file's absence a datum rather than a fault. A `meta.toml` that is there and
+/// will not read is refused: its only writer is this harness, and opening the
+/// session at a tier it cannot confirm is the failure this function exists to
+/// remove.
+///
+/// # Errors
+///
+/// The classified [`Exit`] for configuration or a tier that will not resolve,
+/// a `meta.toml` that will not read, or a recorded tier this run does not
+/// resolve.
+///
+/// [ADR-0001]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0001-runtime-tiers
+fn at_its_recorded_tier(
+    session: &crate::session::Session,
+    home: &Home,
+    variables: &Variables,
+    overrides: &Overrides,
+    classify: &Classify,
+) -> Result<(), Box<Exit>> {
+    let resolution = crate::cli::layers::resolve_for(home, variables, overrides)
+        .map_err(|failure| Box::new(Exit::Failed(Classify::load(&failure))))?;
+    let resolved = ResolvedTier::from_configuration(&resolution)
+        .map_err(|refusal| Box::new(Exit::Failed(classify.tier(&refusal))))?;
+    let Some(meta) = MetaFile::at(session.meta_path())
+        .read_if_present()
+        .map_err(|failure| Box::new(Exit::Failed(Classify::meta(&failure, session.evidence()))))?
+    else {
+        return Ok(());
+    };
+    if meta.tier() == resolved.tier() {
+        return Ok(());
+    }
+    Err(Box::new(Exit::Failed(Classify::tier_changed(meta.tier(), resolved))))
 }
 
 /// [ADR-0010] D1's session, minted for a bare `zaru` at a terminal.
