@@ -2084,3 +2084,9 @@ fn a_rate_limit_and_a_request_timeout_are_environmental_and_show_the_providers_w
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+// A redirect is never followed. The one check in this module with a socket,
+// two loopback listeners and neither answering as the provider: see the
+// child module's own documentation for why that is not the fake [Testing]
+// refuses.
+mod redirect;
