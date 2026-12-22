@@ -799,6 +799,40 @@ impl<'a> Surface<'a> {
         correctable(refusal, remedy)
     }
 
+    /// An existing session opened at a tier other than the one it recorded.
+    ///
+    /// [ADR-0001] D2: the tier is "immutable for the life of a session.
+    /// Changing it starts a new session." User-correctable, which is
+    /// [ADR-0016] D5's `2`: the person either opens the session at the tier it
+    /// holds or starts a new one at the tier they asked for, and both are
+    /// theirs to choose. **Never a silent re-resolution**, which is what this
+    /// harness did until 2026-12-22 (zaru ITEM-1485): a session started at
+    /// `contained` and resumed with `--runtime bare` ran its next turn at
+    /// `bare`.
+    ///
+    /// [ADR-0001]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0001-runtime-tiers
+    /// [ADR-0016]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0016-error-taxonomy
+    #[must_use]
+    pub fn tier_changed(
+        recorded: crate::runtime::Tier,
+        resolved: crate::runtime::ResolvedTier,
+    ) -> Classified {
+        Classified::UserCorrectable {
+            statement: Statement::sanitised(format!(
+                "this session started at `runtime.tier = {recorded}`, and this run resolves \
+                 `{asked}` (from {layer}). A session's tier is fixed for its whole life, so it \
+                 is not opened at `{asked}`; a tier change starts a new session",
+                asked = resolved.tier(),
+                layer = resolved.supplied_by().label(),
+            )),
+            remedy: act(format!(
+                "open it at `--runtime {recorded}`, or run `zaru --runtime {asked}` without \
+                 `--resume` or `--continue` to start a new session at `{asked}`",
+                asked = resolved.tier(),
+            )),
+        }
+    }
+
     /// [ADR-0009] D6's `zaru init`, refused.
     ///
     /// **Both arms are the user's.** A manifest that is already there is the

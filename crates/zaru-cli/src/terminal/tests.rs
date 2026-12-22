@@ -7950,3 +7950,83 @@ fn a_provider_retry_is_painted_on_the_frame_as_it_is_decided() {
         "the frame does not carry the retry's line:\n{frame}"
     );
 }
+
+/// [ADR-0001] D2: a session's tier is "immutable for the life of a session.
+/// Changing it starts a new session."
+///
+/// **Security (zaru ITEM-1485).** Until 2026-12-22 opening an existing session
+/// re-resolved the tier from configuration and never read back the tier
+/// `meta.toml` recorded, so a session started at `contained` and resumed with
+/// `--runtime bare` ran its next turn at `bare`. Here the session records
+/// `contained` and is opened through [`crate::terminal::open::resolve`], which
+/// every entry point and every in-session switch goes through.
+///
+/// The **accepting sibling** opens the same session at `contained`, so the
+/// refusal is about the tier and not about the session.
+///
+/// [ADR-0001]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0001-runtime-tiers
+#[test]
+fn a_session_started_at_contained_is_refused_at_bare_and_opens_at_contained() {
+    use crate::config::Layer;
+    use crate::runtime::{ResolvedTier, Tier};
+    use crate::session::{Meta, MetaFile, MetaStore as _, SessionStore};
+
+    let scratch = crate::credentials::fixtures::ScratchRoot::new();
+    let home = crate::config::Home::at(scratch.store_root());
+    let root = SessionStore::root_in(&home).expect("a scratch home has a session root");
+    let id = crate::session::fixtures::id_at(1_700_000_000_000, 201);
+    let session = SessionStore::open(root)
+        .expect("the scratch session store opens")
+        .start(id.clone())
+        .expect("staging: a session directory");
+    let mut meta = MetaFile::at(session.meta_path());
+    meta.write(&Meta::new(
+        ResolvedTier::supplied(Tier::Contained, Layer::Flag),
+        None,
+        None,
+        std::path::PathBuf::new(),
+        crate::session::id::Millis::new(1_700_000_000_000),
+    ))
+    .expect("staging: the session records `contained`");
+
+    let opened_at = |tier: &str| {
+        crate::terminal::open::resolve(
+            &Opening::Existing(id.clone()),
+            &home,
+            &crate::config::Variables::none(),
+            VERSION,
+            REPORT_AT,
+            &Overrides {
+                tier: Some(tier.to_owned()),
+                ..Overrides::default()
+            },
+        )
+    };
+
+    let refused = opened_at("bare").expect_err(
+        "a session that recorded `contained` was opened at `bare`, so its tier changed for the \
+         rest of its life (ADR-0001 D2)",
+    );
+    let Exit::Failed(classified) = &*refused else {
+        panic!("opening at another tier must be a failure, and this one was not")
+    };
+    assert_eq!(
+        classified.exit_code(),
+        2,
+        "a tier change is the person's to make by starting a new session: {classified:?}"
+    );
+    let said = format!("{classified:?}");
+    for needle in ["contained", "bare", "new session"] {
+        assert!(
+            said.contains(needle),
+            "the refusal does not say {needle:?}, so a person is not told which tier the session \
+             holds, which one they asked for, or how to get it: {said}"
+        );
+    }
+
+    assert_eq!(
+        opened_at("contained").expect("the session opens at the tier it recorded"),
+        id,
+        "the accepting sibling opened some other session"
+    );
+}
