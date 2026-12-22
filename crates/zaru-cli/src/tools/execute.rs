@@ -103,7 +103,8 @@ pub enum NotACall {
         /// What was asked for.
         asked: String,
     },
-    /// A projected call carried a value the credential store holds.
+    /// A projected call, a `web.fetch` URL or a `cmd.run` command line
+    /// carried a value the credential store holds.
     ///
     /// **Refused rather than redacted, and that is the stronger of the two.**
     /// A redaction puts a marker on the copy a person reads and still sends
@@ -458,9 +459,23 @@ where
         if arguments.is_empty() {
             return Err(NotACall::NoTarget { tool });
         }
-        Call::parse(tool, arguments)
-            .map(Requested::Builtin)
-            .map_err(|because| NotACall::NotTheDeclaredArguments { because })
+        let call = Call::parse(tool, arguments)
+            .map_err(|because| NotACall::NotTheDeclaredArguments { because })?;
+        // ADR-0007 D3 at the two built-ins whose subject leaves the harness:
+        // `web.fetch` sends its URL to somebody else's server and `cmd.run`
+        // hands its arguments to a program (zaru ITEM-1486). Asked of the
+        // parsed subject, so a JSON escape cannot spell a held value past the
+        // seam, and here, before the decision, so it holds at every mode and
+        // under every grant -- an allowlist entry or `yolo` approves a call,
+        // not a credential leaving the store.
+        if let Call::Fetch { url: subject } | Call::Run { command: subject } = &call
+            && matches!(self.redactor.redact(subject), std::borrow::Cow::Owned(_))
+        {
+            return Err(NotACall::CarriedAHeldValue {
+                asked: request.name.to_string(),
+            });
+        }
+        Ok(Requested::Builtin(call))
     }
 
     /// Do the thing, having been permitted to.
