@@ -55,9 +55,8 @@
 use crate::manifest::file::ManifestFile;
 use crate::session::store::FILE_MODE;
 use core::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// [ADR-0009] D1's worked manifest, as that record prints it.
@@ -169,18 +168,16 @@ pub fn write(file: &ManifestFile) -> Result<PathBuf, InitRefused> {
     let path = file.path().to_path_buf();
     let temporary = crate::atomic::temporary_path(&path);
 
-    // The content is complete and on the disk before the name exists.
-    let mut sibling = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(&temporary)
-        .map_err(|source| InitRefused::NotWritten {
+    // The content is complete and on the disk before the name exists. The
+    // sibling is created new and never opened through a link planted at its
+    // name (ITEM-1580): `crate::atomic::create_temporary` says how.
+    let mut sibling = crate::atomic::create_temporary(&temporary, FILE_MODE).map_err(|source| {
+        InitRefused::NotWritten {
             action: "open the sibling temporary for writing",
             path: temporary.clone(),
             source,
-        })?;
+        }
+    })?;
     let written = sibling
         .write_all(TEMPLATE.as_bytes())
         .and_then(|()| sibling.sync_all());

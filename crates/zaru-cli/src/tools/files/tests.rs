@@ -13,7 +13,7 @@
 //! [Verification lessons]: https://100monkeys-ai.cortex.page/project-management/p/lessons/verification-lessons
 
 use crate::tools::files::{CREATED_MODE, edit, write};
-use crate::tools::fixtures::nonce;
+use crate::tools::fixtures::{ScratchTree, nonce};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -452,5 +452,132 @@ fn a_refused_write_leaves_no_sibling_behind() {
     assert!(
         leftovers.is_empty(),
         "a refused write left a sibling temporary in the tree: {leftovers:?}"
+    );
+}
+
+/// A `.rewriting` sibling that is a link is never written through.
+///
+/// ITEM-1580. A cloned repository can ship `setup.sh` beside
+/// `setup.sh.rewriting`, a symbolic link to a file outside the working
+/// directory — git checks links out as links. The boundary measures only
+/// `setup.sh`, so the call is asked about as in-tree, or not asked about at
+/// all. The sibling used to be opened with create-and-truncate, which follows
+/// the link: the file outside was truncated and given the whole new document,
+/// or created if it was absent. A dotfile is code at the next shell.
+///
+/// Both acts, and a target that is there as well as one that is not. The
+/// link is refused and left where it is, so the person sees what the
+/// repository planted rather than having it consumed by a rename.
+///
+/// The mutant: opening the sibling without `create_new`, which is what makes
+/// the open refuse a name that is already there, a link included.
+#[test]
+fn a_write_and_an_edit_never_write_through_a_sibling_that_is_a_link() {
+    let tree = ScratchTree::new();
+    let present = tree.base().join("elsewhere").join("secret");
+    let absent = tree.base().join("elsewhere").join(nonce("victim"));
+    let path = tree.project().join("setup.sh");
+    let sibling = crate::atomic::temporary_path(&path);
+    let before = "echo HERE\n";
+
+    for target in [&present, &absent] {
+        std::fs::write(&path, before).expect("staging: the in-tree file");
+        let _ = std::fs::remove_file(&sibling);
+        std::os::unix::fs::symlink(target, &sibling).expect("staging: the planted link");
+
+        let edited = edit(&path, "HERE", "THERE", false);
+        let wrote = write(&path, "echo written\n");
+
+        assert_eq!(
+            std::fs::read_to_string(&present).expect("the file outside the tree is still there"),
+            tree.sentinel(),
+            "a file outside the working directory was written through the `.rewriting` link \
+             beside an in-tree file"
+        );
+        assert!(
+            !absent.exists(),
+            "a file outside the working directory was created through the `.rewriting` link \
+             beside an in-tree file"
+        );
+        assert_eq!(
+            edited.exit_code, 1,
+            "the edit was not refused: {}",
+            edited.stdout
+        );
+        assert_eq!(
+            wrote.exit_code, 1,
+            "the write was not refused: {}",
+            wrote.stdout
+        );
+        assert!(
+            edited.stderr.contains("not a regular file"),
+            "the refusal says what is wrong: {}",
+            edited.stderr
+        );
+        println!("fs.edit refused: {}", edited.stderr);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the in-tree file is still there"),
+            before,
+            "a refused act leaves the file as it was"
+        );
+        assert!(
+            std::fs::symlink_metadata(&sibling)
+                .expect("the planted link is still there")
+                .file_type()
+                .is_symlink(),
+            "the planted link is left for the person to see, not consumed by the rename"
+        );
+    }
+}
+
+/// A leftover sibling is replaced, and one hard-linked outside is unlinked.
+///
+/// ITEM-1580's second half. A crash between the sibling and the rename leaves
+/// a regular file behind, and ADR-0011's Update records that residue: the
+/// next write of the same path replaces it, as it always has. A hard link to a
+/// file outside the tree is a regular file too, so it takes the same road —
+/// and that road must be unlinking the name and creating the sibling anew, not
+/// truncating the inode, or the file outside receives the document.
+///
+/// The mutant: truncating an existing regular sibling in place instead of
+/// unlinking it.
+#[test]
+fn a_leftover_sibling_is_replaced_and_a_hard_linked_one_is_never_truncated() {
+    let tree = ScratchTree::new();
+    let present = tree.base().join("elsewhere").join("secret");
+    let path = tree.project().join("notes.txt");
+    let sibling = crate::atomic::temporary_path(&path);
+
+    std::fs::write(&path, "alpha HERE\n").expect("staging: the in-tree file");
+    std::fs::write(&sibling, "half a document").expect("staging: a crash's leftover");
+    let edited = edit(&path, "HERE", "THERE", false);
+    assert_eq!(
+        edited.exit_code, 0,
+        "a leftover blocked the edit: {}",
+        edited.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file is on disk"),
+        "alpha THERE\n",
+        "the edit did not land over a leftover sibling"
+    );
+    assert!(
+        std::fs::symlink_metadata(&sibling).is_err(),
+        "the leftover outlived the write that replaced it"
+    );
+
+    std::fs::hard_link(&present, &sibling).expect("staging: a hard link on one filesystem");
+    let wrote = write(&path, "replaced\n");
+    assert_eq!(wrote.exit_code, 0, "the write failed: {}", wrote.stderr);
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file is on disk"),
+        "replaced\n",
+        "the write did not land"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&present).expect("the file outside the tree is still there"),
+        tree.sentinel(),
+        "a file outside the working directory was truncated and written through a \
+         `.rewriting` hard link beside an in-tree file"
     );
 }
