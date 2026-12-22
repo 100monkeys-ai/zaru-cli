@@ -1340,20 +1340,36 @@ fn an_explicit_kind_decides_it_over_every_requirement() {
     );
 }
 
+/// [ADR-0012] clause 7: a kind the person named and this build cannot reach is
+/// refused, and **never substituted** by a kind the person did not name.
+///
+/// **Security corpus (zaru ITEM-1488).** Until 2026-12-22 this check asserted
+/// the opposite: naming `anthropic` fell through to the requirement rule and
+/// chose `gemini` because a Gemini key was held, so the prompt, file contents
+/// and tool output went to a provider the person had not named. The machine
+/// below holds a Gemini key and has an Ollama endpoint set, so every kind with
+/// a client is selectable and a fall-through has somewhere to land.
+///
+/// The accepting sibling is the first check above: a named kind that has a
+/// client is chosen even when nothing is held.
+///
+/// [ADR-0012]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0012-provider-abstraction
 #[test]
-fn a_kind_this_build_cannot_reach_is_not_chosen_even_when_named() {
-    // Naming `anthropic` is naming a real kind of D3's five, and there is
-    // still nothing to build. It falls through to the requirement rule rather
-    // than being honoured into a panic.
-    let chosen = select(
-        ModelAlias::Default,
-        Some(ProviderKind::Anthropic),
-        &WITH_A_CLIENT,
-        |kind| kind == ProviderKind::Gemini,
-        |_| false,
-    )
-    .expect("the requirement rule still answers");
-    assert_eq!(chosen, ProviderKind::Gemini);
+fn a_named_kind_this_build_cannot_reach_is_refused_and_never_substituted() {
+    for named in [ProviderKind::Anthropic, ProviderKind::Aegis] {
+        let answered = select(
+            ModelAlias::Default,
+            Some(named),
+            &WITH_A_CLIENT,
+            |kind| kind == ProviderKind::Gemini,
+            |kind| kind == ProviderKind::Ollama,
+        );
+        assert!(
+            answered.is_err(),
+            "`provider.default.kind = \"{named}\"` was answered with {answered:?}, so the \
+             conversation goes to a provider the person did not name (ADR-0012 clause 7)"
+        );
+    }
 }
 
 #[test]

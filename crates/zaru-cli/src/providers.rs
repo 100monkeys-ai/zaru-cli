@@ -93,7 +93,10 @@ pub use resolution::{
     ModelId, ModelIdRefused, ModelTable, ResolvedModel, TableRefused, declare, endpoint_of, fields,
     inference_of,
 };
-pub use selection::{KEYLESS_ENDING, KeyUse, NoKindSelected, Requirement, kind_key, select};
+pub use selection::{
+    KEYLESS_ENDING, KeyUse, NamedKindUnreachable, NoKindSelected, Requirement, kind_key,
+    named_kind_has_a_client, select,
+};
 pub use usage::{Cost, CostRefused, TokenUsage};
 
 #[cfg(test)]

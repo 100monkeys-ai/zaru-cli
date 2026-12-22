@@ -1466,6 +1466,52 @@ impl Surface<'_> {
         }
     }
 
+    /// A configured provider kind this build carries no client for.
+    ///
+    /// [ADR-0012] clause 7, word for word where it gives words: naming
+    /// `anthropic` "exits 2 saying its client is not built yet", and `aegis`
+    /// "is not a model kind (naming it exits 2 and names `zaru stack`)".
+    /// User-correctable, which is D5's `2`, because the remedy is the person's
+    /// own key.
+    ///
+    /// **The statement says nothing was sent**, because until 2026-12-22 that
+    /// was false: the named kind was skipped and the turn went to whichever
+    /// kind the machine held a key for (zaru ITEM-1488).
+    ///
+    /// [ADR-0012]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0012-provider-abstraction
+    #[must_use]
+    pub fn named_kind_without_a_client(
+        refusal: crate::providers::NamedKindUnreachable,
+    ) -> Classified {
+        let key = crate::providers::kind_key(refusal.alias);
+        let kind = refusal.kind;
+        let with_a_client: Vec<&str> = crate::compose::KINDS_WITH_A_CLIENT
+            .iter()
+            .map(|reachable| reachable.as_str())
+            .collect();
+        let statement = match kind {
+            ProviderKind::Aegis => format!(
+                "`{key}` is set to `aegis`, and `aegis` is not a model kind: AEGIS is reached \
+                 through `zaru stack`, not as the provider a turn is sent to. Nothing was sent \
+                 to any provider"
+            ),
+            ProviderKind::Anthropic
+            | ProviderKind::Gemini
+            | ProviderKind::Ollama
+            | ProviderKind::OpenAiCompatible => format!(
+                "`{key}` is set to `{kind}`, and the `{kind}` client is not built yet. Nothing \
+                 was sent, and no other provider was asked in its place"
+            ),
+        };
+        Classified::UserCorrectable {
+            statement: Statement::sanitised(statement),
+            remedy: act(format!(
+                "set it to one this build carries a client for: {}",
+                with_a_client.join(" or ")
+            )),
+        }
+    }
+
     /// The provider client could not be built at all.
     ///
     /// Environmental and never the user's: the only way either client's

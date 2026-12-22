@@ -837,6 +837,18 @@ pub fn prepare(
         },
         _ => None,
     };
+    // ADR-0012 clause 7: a kind the person named and this build cannot reach
+    // exits 2 by name, before `select` is asked. Until 2026-12-22 `select`
+    // skipped it and the turn went to whichever kind this machine held a key
+    // for, which is a provider nobody named receiving the conversation (zaru
+    // ITEM-1488).
+    if let Err(refusal) = crate::providers::named_kind_has_a_client(
+        ModelAlias::Default,
+        configured_kind,
+        &KINDS_WITH_A_CLIENT,
+    ) {
+        return Err(Box::new(Ran::refused(Surface::named_kind_without_a_client(refusal))));
+    }
     let kind = match crate::providers::select(
         ModelAlias::Default,
         configured_kind,
