@@ -244,15 +244,23 @@ impl GeminiClient {
     ) -> Result<Self, GeminiFailure> {
         // Built through [`crate::web::client::build`], which is the one
         // place this workspace builds an HTTP client. What this caller
-        // differs on is passed as an argument -- its own timeout, and
-        // `reqwest`'s default redirect policy, where `web.fetch` passes one
+        // differs on is passed as an argument -- its own timeout, and a
+        // redirect policy that follows nothing, where `web.fetch` passes one
         // that never leaves a host. Two builders would be two answers to what
         // a client here does about cookies and TLS, which is the
         // rule-in-two-places that made `Layer` drift while it was declared
         // twice.
+        //
+        // **No redirect is followed, since 2026-12-22.** `reqwest`'s default
+        // follows ten, and drops only the well-known credential headers on a
+        // hop to another origin: `API_KEY_HEADER` went to wherever a redirect
+        // pointed, in plaintext when that was `http`, and a 307 or 308 sent
+        // the conversation with it (zaru ITEM-1692). The API never answers an
+        // exchange with a redirect, so a 3xx is reported as any other
+        // non-success status is, by `classify`, with its code.
         let http = crate::web::client::build(
             crate::providers::transport::EXCHANGE_TIMEOUT,
-            reqwest::redirect::Policy::default(),
+            reqwest::redirect::Policy::none(),
         )
         .map_err(|error| GeminiFailure::Unavailable {
             code: None,
