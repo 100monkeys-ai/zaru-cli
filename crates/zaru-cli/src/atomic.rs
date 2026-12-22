@@ -33,6 +33,24 @@
 //! only placement that guarantees the two are on one filesystem regardless of
 //! where the user's mounts are.
 //!
+//! # The sibling is created new, and never opened through what is already there
+//!
+//! The sibling's name is fixed, so whatever already holds it was put there by
+//! someone — a crash of this process, or a cloned repository, which can ship
+//! `setup.sh.rewriting` as a symbolic link to `~/.bashrc` beside an ordinary
+//! `setup.sh` (ITEM-1580). The boundary check measures only the file asked
+//! about, never its sibling. Opening the sibling with create-and-truncate
+//! followed that link, and truncated a hard-linked inode in place, so a write
+//! the person was told was in-tree landed outside it.
+//!
+//! So the sibling is opened `create_new` — `O_CREAT | O_EXCL`, which refuses a
+//! name that exists, a symbolic link included, dangling or not, and so never
+//! follows one. When the name is taken by a **regular file**, that is a
+//! crash's leftover or a hard link, and either way the name is unlinked and
+//! created again: unlinking removes the name and never touches another name's
+//! inode. Anything else at that name — a symbolic link, a directory — is
+//! refused and left where it is, for the person to see.
+//!
 //! # The mode is set on the temporary, not fixed up afterwards
 //!
 //! A rename carries the source's mode — measured 2026-09-04 by the session
@@ -52,8 +70,8 @@ use std::path::{Path, PathBuf};
 /// The suffix the sibling temporary carries.
 ///
 /// A leftover from a killed process is never mistaken for the live file,
-/// because it does not have the live file's name, and the next write truncates
-/// it.
+/// because it does not have the live file's name, and the next write of the
+/// same path unlinks it and creates the sibling again.
 pub const TEMPORARY_SUFFIX: &str = ".rewriting";
 
 /// A step of the replacement failed, and which one.
@@ -79,6 +97,40 @@ pub fn temporary_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Create the sibling `temporary` at `mode`, new, for writing.
+///
+/// Never opens through anything already at that name: a regular file there is
+/// unlinked and the name created again, and anything else is refused. The
+/// module's note on the sibling says why.
+///
+/// # Errors
+///
+/// What the operating system said, or [`std::io::ErrorKind::AlreadyExists`]
+/// when the name is held by something that is not a regular file.
+pub fn create_temporary(temporary: &Path, mode: u32) -> std::io::Result<fs::File> {
+    let create = || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(temporary)
+    };
+    match create() {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !fs::symlink_metadata(temporary)?.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "the sibling's name is already held by something that is not a regular \
+                     file, such as a symbolic link, and it is refused rather than written through",
+                ));
+            }
+            fs::remove_file(temporary)?;
+            create()
+        }
+        created => created,
+    }
+}
+
 /// Replace `path` with `contents`, at `mode`, atomically.
 ///
 /// # Errors
@@ -88,17 +140,11 @@ pub fn temporary_path(path: &Path) -> PathBuf {
 pub fn write(path: &Path, contents: &[u8], mode: u32) -> Result<(), WriteFailed> {
     let temporary = temporary_path(path);
 
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(mode)
-        .open(&temporary)
-        .map_err(|source| WriteFailed {
-            action: "open the sibling temporary for writing",
-            path: temporary.clone(),
-            source,
-        })?;
+    let mut file = create_temporary(&temporary, mode).map_err(|source| WriteFailed {
+        action: "open the sibling temporary for writing",
+        path: temporary.clone(),
+        source,
+    })?;
     file.write_all(contents).map_err(|source| WriteFailed {
         action: "write the sibling temporary",
         path: temporary.clone(),

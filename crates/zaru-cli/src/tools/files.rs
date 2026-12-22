@@ -46,7 +46,7 @@
 //! and the sibling is left behind — and for the first time that sibling is in
 //! **the user's own project tree** rather than under `~/.zaru`, where it can be
 //! committed, matched by a build glob, or picked up by a watcher. `atomic`'s
-//! own note that "the next write truncates it" holds only if that same path is
+//! own note that the next write replaces it holds only if that same path is
 //! written again. No cleanup-on-start is done, because a sweep that deleted
 //! files matching a suffix in a user's tree is a worse hazard than the residue;
 //! it is recorded on ADR-0011 for the record's author.
@@ -58,6 +58,11 @@
 //! script a model edited. So the mode is read off the existing file first, by
 //! a private `mode_for`, and the setuid, setgid and sticky bits are
 //! deliberately not carried across.
+//!
+//! The sibling's name is the one thing a tree can plant beside a file it
+//! ships, and the boundary measures only the file. So `atomic` creates the
+//! sibling new and never opens it through what is already there: a link
+//! planted at that name is refused and left in place (ITEM-1580).
 //!
 //! # The boundary is a check at a moment, and a write is where that costs most
 //!
