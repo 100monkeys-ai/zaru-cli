@@ -725,6 +725,70 @@ fn corpus_a_task_with_no_key_is_refused_naming_the_alias_and_never_a_key() {
     absent_everywhere(&home, &reached, &value, &core, "the stored provider key");
 }
 
+/// [ADR-0012] clause 7: naming `anthropic` or `aegis` as the model kind exits
+/// 2 and sends nothing, even on a machine that holds a key for a kind this
+/// build can reach.
+///
+/// **Security corpus (zaru ITEM-1488).** Until 2026-12-22 the selection rule
+/// skipped a named kind with no client and fell through to the first kind the
+/// machine held a key for, so `provider.default.kind = "anthropic"` with a
+/// Gemini key held sent the task to Gemini. Here the Gemini endpoint is a
+/// loopback port nothing listens on, so a fall-through shows as `3` (the
+/// socket was reached) and nothing leaves the host either way.
+///
+/// The **accepting sibling** is the last run: naming `gemini` on the same
+/// machine reaches the socket, so the refusals above are about the named kind
+/// and not about this machine.
+///
+/// [ADR-0012]: https://100monkeys-ai.cortex.page/zaru/p/adrs/0012-provider-abstraction
+#[test]
+fn corpus_a_named_kind_with_no_client_exits_2_and_is_never_answered_by_another() {
+    let home = Home::new("named-kind");
+    let (value, core) = nonce("named-kind");
+    store_a_key(&home, "gemini", &value);
+
+    for (named, says) in [("anthropic", "not built yet"), ("aegis", "zaru stack")] {
+        let refused = zaru(
+            &home,
+            &[
+                ("ZARU_PROVIDER_DEFAULT_KIND", named),
+                ("ZARU_PROVIDER_GEMINI_ENDPOINT", CLOSED_LOOPBACK),
+            ],
+            &["--model", "gemini-3.6-flash", "say", "hello"],
+        );
+        assert_eq!(
+            refused.code, 2,
+            "naming `{named}` must exit 2 (ADR-0012 clause 7); any other code means the task was \
+             handed to a provider nobody named: {}",
+            refused.everything()
+        );
+        assert!(
+            refused.stderr.contains(says),
+            "the refusal for `{named}` must say {says:?}: {}",
+            refused.stderr
+        );
+        assert!(
+            home.sessions().is_empty(),
+            "naming `{named}` began a session, so a turn was prepared for another provider"
+        );
+        absent_everywhere(&home, &refused, &value, &core, "the stored provider key");
+    }
+
+    let reached = zaru(
+        &home,
+        &[
+            ("ZARU_PROVIDER_DEFAULT_KIND", "gemini"),
+            ("ZARU_PROVIDER_GEMINI_ENDPOINT", CLOSED_LOOPBACK),
+        ],
+        &["--model", "gemini-3.6-flash", "say", "hello"],
+    );
+    assert_eq!(
+        reached.code, 3,
+        "naming `gemini` with its key held reaches the socket, so the refusals above were about \
+         the named kind"
+    );
+}
+
 /// [ADR-0016] D5's `3`: a provider that could not be reached, after D4's
 /// retries.
 ///
